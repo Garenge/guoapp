@@ -191,3 +191,5 @@ AltStore / SideStore 在「Sources」里添加以下地址后，应用内会直�
 ## 开发
 
 构建、测试、架构和发布流程见 [DEVELOPMENT.md](DEVELOPMENT.md)，参与开发和编写社区站源见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+本地红果模块的获取、从官方 IPA 提取、构建与后续更新见 [红果模块操作手册](docs/hongguo_module.md)。

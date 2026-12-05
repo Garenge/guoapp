@@ -16,6 +16,8 @@ Flutter `3.47.9`、Dart `3.12+`、Go `1.24.1+`、Python `3.10+`。
 
 本仓库不含任何站源代码。站源是运行时加载的 JS 模块，调试时把模块文件夹放进数据目录的 `modules` 下（见[站源模块](#站源模块)）；仓库里的 `native/module_example/jsexample` 是只返回假数据的示例模块，不访问网络、不能播放，用来调试界面。
 
+本地构建默认从 `bundled-modules/hongguo/` 嵌入红果，缺少模块时会停止构建。可从官方 IPA 提取并保存在项目目录，获取、构建及更新步骤见 [红果模块操作手册](docs/hongguo_module.md)。
+
 Flutter 运行前必须先编译对应平台 / 架构的 Go 核心：
 
 ~~~sh
