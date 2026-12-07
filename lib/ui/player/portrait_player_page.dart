@@ -177,6 +177,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           _session.error != null ||
           _session.loading && !_quietSwitch);
 
+  void _tapSurface() {
+    if (!_chromeShown) {
+      setState(_wake);
+      return;
+    }
+    _session.togglePlayback();
+  }
+
   void _lock() {
     if (_holding) _pressEnd();
     unawaited(HapticFeedback.selectionClick());
@@ -611,9 +619,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               child: LayoutBuilder(
                 builder: (context, constraints) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: _pinching || _session.locked
-                      ? null
-                      : session.togglePlayback,
+                  onTap: _pinching || _session.locked ? null : _tapSurface,
                   onLongPressStart: _pinching || _session.locked
                       ? null
                       : (details) => _pressStart(details, constraints.maxWidth),
@@ -713,7 +719,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             height: bottom,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: session.locked ? null : session.togglePlayback,
+              onTap: session.locked ? null : _tapSurface,
               onVerticalDragStart: session.locked ? null : (_) {},
             ),
           ),

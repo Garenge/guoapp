@@ -324,11 +324,16 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       }
       _lastDesktopTap = event.position;
       _tapTimer?.cancel();
+      final controlsVisible = _controlsVisible;
       _tapTimer = Timer(kDoubleTapTimeout, () {
         _lastDesktopTap = null;
         if (!mounted) return;
         widget.onSurface();
-        _session.togglePlayback();
+        if (controlsVisible) {
+          _session.togglePlayback();
+        } else {
+          _show();
+        }
       });
       return;
     }
