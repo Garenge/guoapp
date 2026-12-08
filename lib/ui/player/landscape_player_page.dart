@@ -27,6 +27,7 @@ import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_home_button.dart';
+import 'player_center_control.dart';
 import 'player_lock.dart';
 import 'player_status.dart';
 import 'fade_presence.dart';
@@ -70,6 +71,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Player? _bound;
   Timer? _hideTimer;
   Timer? _tapTimer;
+  bool _tapControlsVisible = true;
   Timer? _streakTimer;
   Timer? _clockTimer;
   Timer? _seekTimer;
@@ -77,6 +79,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   String _hint = '';
   bool? _full;
   bool _visible = true;
+  bool _controlsHidden = false;
   bool _selecting = false;
   bool _holding = false;
   bool _dragging = false;
@@ -118,6 +121,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _full = full;
     _panel = null;
     _visible = true;
+    _controlsHidden = false;
     _scheduleHide();
     unawaited(
       SystemChrome.setEnabledSystemUIMode(
@@ -220,6 +224,15 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   bool get _pinned =>
       _session.paused || !_session.ready || _dragging || _panel != null;
 
+  bool get _controlsVisible =>
+      !_session.locked &&
+      (_session.error != null ||
+          !_controlsHidden &&
+              (_visible ||
+                  _dragging ||
+                  _panel != null ||
+                  _session.paused && !_session.loading));
+
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
@@ -229,17 +242,29 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   void _show() {
-    if (!_visible) setState(() => _visible = true);
+    setState(() {
+      _visible = true;
+      _controlsHidden = false;
+    });
     _scheduleHide();
   }
 
-  void _toggleControls() {
-    if (_visible && !_pinned) {
-      _hideTimer?.cancel();
-      setState(() => _visible = false);
-    } else {
-      _show();
+  void _tapSurface(bool togglePlayback, bool controlsVisible) {
+    if (togglePlayback) {
+      final wasPaused = _session.paused;
+      _session.togglePlayback();
+      if (!wasPaused || controlsVisible) _show();
+      return;
     }
+    if (!controlsVisible) {
+      _show();
+      return;
+    }
+    _hideTimer?.cancel();
+    setState(() {
+      _visible = false;
+      _controlsHidden = true;
+    });
   }
 
   void _say(String text) {
@@ -269,11 +294,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _say(tr('已解锁'));
   }
 
-  void _tapUp(TapUpDetails details, double width, bool full) {
+  void _tapUp(TapUpDetails details, Size size, bool full) {
     if (_session.locked) {
       _say(tr('已锁定，点屏幕显示锁图标'));
       return;
     }
+    final width = size.width;
     final x = details.localPosition.dx;
     final side =
         !full && widget.onFullscreen == null ||
@@ -290,14 +316,22 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     }
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
-      if (side == 0) {
+      if (!_tapControlsVisible) {
+        _tapSurface(true, false);
+      } else if (side == 0) {
         _session.togglePlayback();
       } else {
         _startStreak(side);
       }
       return;
     }
-    _tapTimer = Timer(const Duration(milliseconds: 300), _toggleControls);
+    final controlsVisible = _controlsVisible;
+    _tapControlsVisible = controlsVisible;
+    final togglePlayback = isPlayerCenterTap(details.localPosition, size);
+    _tapTimer = Timer(
+      const Duration(milliseconds: 300),
+      () => _tapSurface(togglePlayback, controlsVisible),
+    );
   }
 
   void _startStreak(int side) {
@@ -500,7 +534,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Widget _videoBody(BuildContext context, bool full) {
     final session = _session;
     final locked = session.locked;
-    final visible = !locked && (_visible || _pinned);
+    final visible = _controlsVisible;
     final sidePanel = switch (_panel) {
       final panel? when full && _sidePanel(panel) => _panelBody(context, panel),
       _ => null,
@@ -532,7 +566,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               behavior: HitTestBehavior.opaque,
               onTapUp: locked
                   ? null
-                  : (details) => _tapUp(details, constraints.maxWidth, full),
+                  : (details) => _tapUp(details, constraints.biggest, full),
               onLongPressStart: locked ? null : (_) => _pressStart(),
               onLongPressEnd: locked ? null : (_) => _pressEnd(),
               onLongPressCancel: locked ? null : _pressEnd,
@@ -558,6 +592,10 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             null => null,
           },
         ),
+        PlayerCenterControl(
+          shown: session.ready && !locked && (visible || session.paused),
+          paused: session.paused,
+        ),
         FadePresence(
           scaleFrom: .9,
           child: _streak != 0 ? _streakBadge(full) : null,
@@ -573,13 +611,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             ),
           ),
         ),
-        if (full && !visible && session.store.playbackPreferences.progressLine)
+        if (!visible && session.store.playbackPreferences.progressLine)
           Positioned(
             left: 0,
             right: 0,
             bottom: 0,
             height: 2,
-            child: IgnorePointer(child: _thinProgress(context)),
+            child: PlayerProgressLine(player: session.player),
           ),
         Positioned(
           left: 0,
@@ -993,7 +1031,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   Widget _clock(double fontSize) => PlaybackProgressBuilder(
     player: _session.player,
-    active: _visible || _pinned,
+    active: _controlsVisible,
     builder: (context) {
       final state = _session.player.state;
       final position = _seekValue != null
@@ -1069,7 +1107,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Widget _progress(BuildContext context, {required double thumb}) =>
       PlaybackProgressBuilder(
         player: _session.player,
-        active: _visible || _pinned,
+        active: _controlsVisible,
         builder: (context) => _progressBar(context, thumb: thumb),
       );
 
@@ -1139,20 +1177,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       ),
     );
   }
-
-  Widget _thinProgress(BuildContext context) => PlaybackProgressBuilder(
-    player: _session.player,
-    builder: (context) {
-      final state = _session.player.state;
-      final duration = state.duration.inMilliseconds;
-      return LinearProgressIndicator(
-        value: duration > 0 ? state.position.inMilliseconds / duration : 0,
-        minHeight: 2,
-        color: Theme.of(context).colorScheme.primary,
-        backgroundColor: Colors.white.withValues(alpha: .2),
-      );
-    },
-  );
 
   Widget _streakBadge(bool full) {
     final forward = _streak > 0;

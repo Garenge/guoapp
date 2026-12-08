@@ -11,6 +11,12 @@ import '../../playback_session.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 
+bool isPlayerCenterTap(Offset position, Size size) => Rect.fromCenter(
+  center: size.center(Offset.zero),
+  width: 100,
+  height: 100,
+).contains(position);
+
 class PlayerPointerClaim {
   static PointerDownEvent? _handled;
 

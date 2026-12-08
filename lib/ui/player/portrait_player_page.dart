@@ -24,6 +24,7 @@ import 'mini_player.dart';
 import 'playback_sheets.dart';
 import 'playback_handle.dart';
 import 'player_home_button.dart';
+import 'player_center_control.dart';
 import 'player_lock.dart';
 import 'player_surface.dart';
 import 'player_input.dart';
@@ -79,7 +80,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   Timer? _seekTimer;
   Timer? _idleTimer;
   bool _idle = false;
-  bool _quietSwitch = false;
+  bool _controlsHidden = false;
   late bool _lastPaused = _session.paused;
   late int _lastIndex = _session.index;
   bool _immersive = false;
@@ -161,28 +162,42 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   void _wake() {
     _idleTimer?.cancel();
+    _controlsHidden = false;
     _idle = false;
-    _quietSwitch = false;
     _idleTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => _idle = true);
+      if (mounted && !_session.paused) setState(() => _idle = true);
     });
   }
 
   bool get _chromeShown =>
       !_session.locked &&
-      (!_session.store.playbackPreferences.autoHideControls ||
-          !_idle ||
-          _dragging ||
-          _session.paused ||
-          _session.error != null ||
-          _session.loading && !_quietSwitch);
+      (_session.error != null ||
+          !_controlsHidden &&
+              (!_session.store.playbackPreferences.autoHideControls ||
+                  !_idle ||
+                  _dragging ||
+                  _session.paused && !_session.loading));
 
-  void _tapSurface() {
-    if (!_chromeShown) {
-      setState(_wake);
+  void _showControls() => setState(_wake);
+
+  void _toggleControls() {
+    if (!_chromeShown) return _showControls();
+    _idleTimer?.cancel();
+    setState(() => _controlsHidden = true);
+  }
+
+  void _tapSurface(TapUpDetails details, Size size) {
+    if (isPlayerCenterTap(details.localPosition, size)) {
+      _togglePlayback(_chromeShown);
       return;
     }
+    _toggleControls();
+  }
+
+  void _togglePlayback(bool controlsVisible) {
+    final wasPaused = _session.paused;
     _session.togglePlayback();
+    if (!wasPaused || controlsVisible) _showControls();
   }
 
   void _lock() {
@@ -228,15 +243,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   void _refresh() {
     final switched = _session.index != _lastIndex;
-    if (_session.paused != _lastPaused || switched) {
-      final quiet = switched && _idle && !_session.paused;
-      _lastPaused = _session.paused;
-      _lastIndex = _session.index;
-      if (quiet) {
-        _quietSwitch = true;
-      } else {
-        _wake();
-      }
+    final pausedChanged = _session.paused != _lastPaused;
+    _lastPaused = _session.paused;
+    _lastIndex = _session.index;
+    if (!switched &&
+        !_session.loading &&
+        pausedChanged &&
+        (!_controlsHidden || _session.paused)) {
+      _wake();
     }
     if (mounted) setState(() {});
   }
@@ -278,7 +292,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           page >= 0 &&
           page < _session.detail.episodes.length) {
         unawaited(_session.play(page));
-        setState(_wake);
       }
     }
     return false;
@@ -619,7 +632,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               child: LayoutBuilder(
                 builder: (context, constraints) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: _pinching || _session.locked ? null : _tapSurface,
+                  onTapUp: _pinching || _session.locked
+                      ? null
+                      : (details) => _tapSurface(details, constraints.biggest),
+                  onDoubleTap: _pinching || _session.locked || _chromeShown
+                      ? null
+                      : () => _togglePlayback(false),
                   onLongPressStart: _pinching || _session.locked
                       ? null
                       : (details) => _pressStart(details, constraints.maxWidth),
@@ -668,32 +686,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ),
           ),
         ),
-        Center(
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: session.ready && session.paused ? 1 : 0,
-              duration: Motion.of(context, Motion.short),
-              curve: Motion.standard,
-              child: AnimatedScale(
-                scale: session.ready && session.paused ? 1 : .8,
-                duration: Motion.of(context, Motion.short),
-                curve: Motion.enter,
-                child: Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: .35),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    size: 44,
-                    color: Colors.white.withValues(alpha: .9),
-                  ),
-                ),
-              ),
-            ),
-          ),
+        PlayerCenterControl(
+          shown:
+              session.ready &&
+              !session.locked &&
+              (_chromeShown || session.paused),
+          paused: session.paused,
         ),
         FadePresence(
           duration: Motion.medium,
@@ -719,7 +717,10 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             height: bottom,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: session.locked ? null : _tapSurface,
+              onTap: session.locked ? null : _toggleControls,
+              onDoubleTap: session.locked || _chromeShown
+                  ? null
+                  : () => _togglePlayback(false),
               onVerticalDragStart: session.locked ? null : (_) {},
             ),
           ),
@@ -752,6 +753,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           height: 32,
           child: _chrome(_progress(context)),
         ),
+        if (!_chromeShown && session.store.playbackPreferences.progressLine)
+          Positioned(
+            left: left,
+            right: right,
+            bottom: bottom,
+            height: 2,
+            child: PlayerProgressLine(player: session.player),
+          ),
         Positioned(
           key: const ValueKey('episodes'),
           left: left + 16,

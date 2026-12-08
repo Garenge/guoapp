@@ -21,6 +21,8 @@ import 'danmaku_overlay.dart';
 import 'fade_presence.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
+import 'player_input.dart';
+import 'player_center_control.dart';
 import 'player_lock.dart';
 import 'player_status.dart';
 import 'player_video.dart';
@@ -75,6 +77,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   Timer? _pointerTimer;
   Timer? _closeTimer;
   Timer? _tapTimer;
+  bool _tapControlsVisible = true;
   Timer? _streakTimer;
   int? _primaryPointer;
   Offset? _primaryDown;
@@ -85,6 +88,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   int _streakTaps = 0;
   bool _holding = false;
   bool _visible = true;
+  bool _controlsHidden = false;
   bool _overBar = false;
   bool _pointer = false;
   _Popup? _popup;
@@ -164,7 +168,9 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   bool get _controlsVisible =>
       !_session.locked &&
-      (_visible || _session.paused || _session.stalled || !_session.ready);
+      (_session.error != null ||
+          !_controlsHidden &&
+              (_visible || _session.paused && !_session.loading));
 
   bool get _lockable => widget.touch && widget.fullscreen && !desktopPlatform;
 
@@ -213,7 +219,10 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   void _show() {
     if (!mounted) return;
-    if (!_visible) setState(() => _visible = true);
+    setState(() {
+      _visible = true;
+      _controlsHidden = false;
+    });
     _scheduleHide();
   }
 
@@ -235,17 +244,27 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _scheduleHide();
   }
 
-  void _toggleControls() {
-    if (_visible && !_session.paused && _session.ready && !_session.stalled) {
-      _hideTimer?.cancel();
-      setState(() => _visible = false);
-    } else {
-      _show();
+  void _tapSurface(bool togglePlayback, bool controlsVisible) {
+    if (togglePlayback) {
+      final wasPaused = _session.paused;
+      _session.togglePlayback();
+      if (!wasPaused || controlsVisible) _show();
+      return;
     }
+    if (!controlsVisible) {
+      _show();
+      return;
+    }
+    _hideTimer?.cancel();
+    setState(() {
+      _visible = false;
+      _controlsHidden = true;
+    });
   }
 
-  void _tapUp(TapUpDetails details, double width) {
+  void _tapUp(TapUpDetails details, Size size) {
     widget.onSurface();
+    final width = size.width;
     final x = details.localPosition.dx;
     final side = !_session.store.playbackPreferences.doubleTapSeek
         ? 0
@@ -260,14 +279,22 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     }
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
-      if (side == 0) {
+      if (!_tapControlsVisible) {
+        _tapSurface(true, false);
+      } else if (side == 0) {
         _session.togglePlayback();
       } else {
         _startStreak(side);
       }
       return;
     }
-    _tapTimer = Timer(const Duration(milliseconds: 300), _toggleControls);
+    final controlsVisible = _controlsVisible;
+    _tapControlsVisible = controlsVisible;
+    final togglePlayback = isPlayerCenterTap(details.localPosition, size);
+    _tapTimer = Timer(
+      const Duration(milliseconds: 300),
+      () => _tapSurface(togglePlayback, controlsVisible),
+    );
   }
 
   void _wheel(PointerSignalEvent event) {
@@ -306,7 +333,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     }
   }
 
-  void _desktopPointerUp(PointerUpEvent event) {
+  void _desktopPointerUp(PointerUpEvent event, Size size) {
     if (event.pointer == _primaryPointer) {
       final down = _primaryDown;
       _primaryPointer = null;
@@ -319,21 +346,24 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           (event.position - _lastDesktopTap!).distance <= kDoubleTapSlop) {
         _tapTimer!.cancel();
         _lastDesktopTap = null;
-        widget.onFullscreen();
+        if (_tapControlsVisible) {
+          widget.onFullscreen();
+        } else {
+          widget.onSurface();
+          _tapSurface(true, false);
+        }
         return;
       }
       _lastDesktopTap = event.position;
       _tapTimer?.cancel();
       final controlsVisible = _controlsVisible;
+      _tapControlsVisible = controlsVisible;
+      final togglePlayback = isPlayerCenterTap(event.localPosition, size);
       _tapTimer = Timer(kDoubleTapTimeout, () {
         _lastDesktopTap = null;
         if (!mounted) return;
         widget.onSurface();
-        if (controlsVisible) {
-          _session.togglePlayback();
-        } else {
-          _show();
-        }
+        _tapSurface(togglePlayback, controlsVisible);
       });
       return;
     }
@@ -471,7 +501,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                       behavior: HitTestBehavior.opaque,
                       onTapUp: locked
                           ? null
-                          : (details) => _tapUp(details, constraints.maxWidth),
+                          : (details) => _tapUp(details, constraints.biggest),
                       onLongPressStart: locked ? null : (_) => _pressStart(),
                       onLongPressEnd: locked ? null : (_) => _pressEnd(),
                       onLongPressCancel: locked ? null : _pressEnd,
@@ -480,13 +510,16 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 ),
               )
             else
-              Listener(
-                behavior: HitTestBehavior.opaque,
-                onPointerSignal: _wheel,
-                onPointerDown: _desktopPointerDown,
-                onPointerMove: _desktopPointerMove,
-                onPointerUp: _desktopPointerUp,
-                onPointerCancel: _desktopPointerCancel,
+              LayoutBuilder(
+                builder: (context, constraints) => Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerSignal: _wheel,
+                  onPointerDown: _desktopPointerDown,
+                  onPointerMove: _desktopPointerMove,
+                  onPointerUp: (event) =>
+                      _desktopPointerUp(event, constraints.biggest),
+                  onPointerCancel: _desktopPointerCancel,
+                ),
               ),
             FadePresence(
               duration: Motion.medium,
@@ -512,7 +545,10 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 null => null,
               },
             ),
-            _pausedMark(_session.ready && _session.paused),
+            PlayerCenterControl(
+              shown: _session.ready && !locked && (visible || _session.paused),
+              paused: _session.paused,
+            ),
             FadePresence(
               scaleFrom: .9,
               child: _streak != 0 ? _streakBadge() : null,
@@ -533,6 +569,14 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 ),
               ),
             ),
+            if (!visible && _session.store.playbackPreferences.progressLine)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 2,
+                child: PlayerProgressLine(player: _session.player),
+              ),
             Positioned(
               left: 0,
               right: 0,
@@ -583,36 +627,6 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         ),
       );
     },
-  );
-
-  Widget _pausedMark(bool shown) => Positioned(
-    right: 20,
-    bottom: 92,
-    child: IgnorePointer(
-      child: AnimatedOpacity(
-        opacity: shown ? 1 : 0,
-        duration: Motion.of(context, Motion.short),
-        curve: shown ? Motion.enter : Motion.exit,
-        child: AnimatedScale(
-          scale: shown ? 1 : .8,
-          duration: Motion.of(context, Motion.short),
-          curve: shown ? Motion.enter : Motion.exit,
-          child: Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: .4),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.play_arrow_rounded,
-              size: 42,
-              color: Colors.white.withValues(alpha: .9),
-            ),
-          ),
-        ),
-      ),
-    ),
   );
 
   Widget _streakBadge() {
@@ -1236,6 +1250,31 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           ),
         ),
       ),
+    ),
+  );
+}
+
+class PlayerProgressLine extends StatelessWidget {
+  const PlayerProgressLine({super.key, required this.player});
+
+  final Player player;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: PlaybackProgressBuilder(
+      player: player,
+      builder: (context) {
+        final state = player.state;
+        final duration = state.duration.inMilliseconds;
+        return LinearProgressIndicator(
+          value: duration > 0
+              ? (state.position.inMilliseconds / duration).clamp(0.0, 1.0)
+              : 0,
+          minHeight: 2,
+          color: Theme.of(context).colorScheme.primary,
+          backgroundColor: Colors.white.withValues(alpha: .2),
+        );
+      },
     ),
   );
 }
