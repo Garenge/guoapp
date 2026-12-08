@@ -123,7 +123,7 @@ class MinePage extends StatelessWidget {
 
   Widget _phone(BuildContext context) {
     const width = 100.0;
-    final history = store.history.take(20).toList();
+    final history = store.currentSourceHistory.take(20).toList();
     return ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
@@ -234,7 +234,7 @@ class MinePage extends StatelessWidget {
       televisionInset,
       27,
     );
-    final history = store.history;
+    final history = store.currentSourceHistory;
     final recent = history.take(columns - 1).toList();
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -362,7 +362,7 @@ class MinePage extends StatelessWidget {
       99,
     );
     final tile = (width - columnGap * (columns - 1)) / columns;
-    final history = store.history.take(columns * 2).toList();
+    final history = store.currentSourceHistory.take(columns * 2).toList();
     if (history.isEmpty) return const _EmptyHistory(height: 240);
     return Column(
       spacing: rowGap,

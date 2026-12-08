@@ -5,7 +5,6 @@ import '../../app_language.dart';
 import '../../follow_list.dart';
 import '../../local_store.dart';
 import '../../models.dart';
-import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_rows.dart';
@@ -20,8 +19,6 @@ import '../widgets/status_view.dart';
 
 typedef _View = ({
   List<Drama> follows,
-  List<SourceSite> sources,
-  String source,
   List<Drama> shown,
   Set<String>? selection,
 });
@@ -45,7 +42,6 @@ class _FollowPageState extends State<FollowPage> {
   final _query = TextEditingController();
   final _editButton = FocusNode();
   final _entered = <Object>{};
-  var _source = '';
   Set<String>? _selection;
 
   @override
@@ -135,19 +131,13 @@ class _FollowPageState extends State<FollowPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.store, _query]),
     builder: (context, _) {
-      final follows = widget.store.favorites;
-      final sources = followedSources(follows);
-      final source = sources.any((site) => site.id == _source) ? _source : '';
+      final follows = widget.store.currentSourceFavorites;
       final shown = [
         for (final drama in follows)
-          if ((source.isEmpty || drama.source == source) &&
-              matchesFollowTitle(drama, _query.text))
-            drama,
+          if (matchesFollowTitle(drama, _query.text)) drama,
       ];
       final view = (
         follows: follows,
-        sources: sources,
-        source: source,
         shown: shown,
         selection: _selection?.intersection({
           for (final drama in shown) drama.id,
@@ -176,7 +166,7 @@ class _FollowPageState extends State<FollowPage> {
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
     matches: (query) async => {
-      for (final drama in widget.store.favorites)
+      for (final drama in widget.store.currentSourceFavorites)
         if (matchesFollowTitle(drama, query)) drama.title,
     }.toList(),
   );
@@ -251,36 +241,6 @@ class _FollowPageState extends State<FollowPage> {
     ),
   );
 
-  Widget _sourceChip(String id, String label, _View view) => FocusRing(
-    radius: 8,
-    child: ChoiceChip(
-      key: ValueKey('follow-source-$id'),
-      label: Text(label),
-      showCheckmark: false,
-      selected: view.source == id,
-      onSelected: (_) => setState(() => _source = id),
-    ),
-  );
-
-  Widget? _sources(_View view, {required double inset, bool scroll = false}) {
-    if (view.sources.length < 2) return null;
-    final chips = [
-      _sourceChip('', tr('全部'), view),
-      for (final site in view.sources) _sourceChip(site.id, site.name, view),
-    ];
-    if (scroll) {
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.fromLTRB(inset, 4, inset, 8),
-        child: Row(spacing: 8, children: chips),
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.fromLTRB(inset, 4, inset, 8),
-      child: Wrap(spacing: 8, runSpacing: 8, children: chips),
-    );
-  }
-
   Widget _phone(BuildContext context, _View view) {
     final selection = view.selection;
     return Scaffold(
@@ -311,7 +271,6 @@ class _FollowPageState extends State<FollowPage> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: _search(),
             ),
-            ?_sources(view, inset: 16, scroll: true),
           ],
         ),
       ),
@@ -379,7 +338,6 @@ class _FollowPageState extends State<FollowPage> {
               ),
             ),
           ),
-          ?_sources(view, inset: 24),
         ],
       ),
     ),
@@ -448,7 +406,6 @@ class _FollowPageState extends State<FollowPage> {
                   ),
                 ),
               ),
-            ?_sources(view, inset: televisionInset),
           ],
         ),
       ),
@@ -511,13 +468,9 @@ class _FollowPageState extends State<FollowPage> {
                   key: ValueKey(view.follows.isEmpty),
                   title: view.follows.isEmpty ? tr('还没有追剧') : tr('没有匹配的追剧'),
                   message: view.follows.isEmpty
-                      ? missingSourceHint(
-                              widget.store.missingSourceRecords().follows,
-                              tr('部追剧'),
-                            ) ??
-                            (widget.store.canBrowse
-                                ? null
-                                : tr('当前用户已关闭发现与搜索，可由管理员在剧集详情页「为其他用户追剧」添加。'))
+                      ? (widget.store.canBrowse
+                            ? null
+                            : tr('当前用户已关闭发现与搜索，可由管理员在剧集详情页「为其他用户追剧」添加。'))
                       : null,
                   icon: view.follows.isEmpty
                       ? Icons.bookmark_border_rounded

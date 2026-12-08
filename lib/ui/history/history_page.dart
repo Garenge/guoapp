@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../models.dart';
-import '../../source_modules.dart';
 import '../../watch_history.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
@@ -20,8 +19,6 @@ import '../widgets/status_view.dart';
 
 typedef _View = ({
   List<WatchEntry> history,
-  List<SourceSite> sources,
-  String source,
   List<WatchEntry> shown,
   Set<String>? selection,
 });
@@ -41,7 +38,6 @@ class _HistoryPageState extends State<HistoryPage> {
   final _editButton = FocusNode();
   final _searchField = FocusNode();
   final _entered = <Object>{};
-  var _source = '';
   Set<String>? _selection;
 
   @override
@@ -134,19 +130,13 @@ class _HistoryPageState extends State<HistoryPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.store, _query]),
     builder: (context, _) {
-      final history = widget.store.history;
-      final sources = watchedSources(history);
-      final source = sources.any((site) => site.id == _source) ? _source : '';
+      final history = widget.store.currentSourceHistory;
       final shown = [
         for (final entry in history)
-          if ((source.isEmpty || entry.drama.source == source) &&
-              matchesWatchTitle(entry, _query.text))
-            entry,
+          if (matchesWatchTitle(entry, _query.text)) entry,
       ];
       final view = (
         history: history,
-        sources: sources,
-        source: source,
         shown: shown,
         selection: _selection?.intersection({
           for (final entry in shown) entry.drama.id,
@@ -178,7 +168,7 @@ class _HistoryPageState extends State<HistoryPage> {
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
     matches: (query) async => {
-      for (final entry in widget.store.history)
+      for (final entry in widget.store.currentSourceHistory)
         if (matchesWatchTitle(entry, query)) entry.drama.title,
     }.toList(),
   );
@@ -283,36 +273,6 @@ class _HistoryPageState extends State<HistoryPage> {
         ),
       );
 
-  Widget _sourceChip(String id, String label, _View view) => FocusRing(
-    radius: 8,
-    child: ChoiceChip(
-      key: ValueKey('history-source-$id'),
-      label: Text(label),
-      showCheckmark: false,
-      selected: view.source == id,
-      onSelected: (_) => setState(() => _source = id),
-    ),
-  );
-
-  Widget? _sources(_View view, {required double inset, bool scroll = false}) {
-    if (view.sources.length < 2) return null;
-    final chips = [
-      _sourceChip('', tr('全部'), view),
-      for (final site in view.sources) _sourceChip(site.id, site.name, view),
-    ];
-    if (scroll) {
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.fromLTRB(inset, 4, inset, 8),
-        child: Row(spacing: 8, children: chips),
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.fromLTRB(inset, 4, inset, 8),
-      child: Wrap(spacing: 8, runSpacing: 8, children: chips),
-    );
-  }
-
   Widget _phone(BuildContext context, _View view) {
     final selection = view.selection;
     final root = widget.root;
@@ -381,7 +341,6 @@ class _HistoryPageState extends State<HistoryPage> {
               padding: EdgeInsets.fromLTRB(16, root ? 0 : 4, 16, 8),
               child: _search(),
             ),
-            ?_sources(view, inset: 16, scroll: true),
           ],
         ),
       ),
@@ -437,7 +396,6 @@ class _HistoryPageState extends State<HistoryPage> {
               ),
             ),
           ),
-          ?_sources(view, inset: 24),
         ],
       ),
     ),
@@ -476,7 +434,6 @@ class _HistoryPageState extends State<HistoryPage> {
               ),
             ),
           ),
-          ?_sources(view, inset: televisionInset),
         ],
       ),
     ),
@@ -530,12 +487,6 @@ class _HistoryPageState extends State<HistoryPage> {
                 child: StatusView(
                   key: ValueKey(view.history.isEmpty),
                   title: view.history.isEmpty ? tr('还没有观看记录') : tr('没有匹配的记录'),
-                  message: view.history.isEmpty
-                      ? missingSourceHint(
-                          widget.store.missingSourceRecords().history,
-                          tr('条观看记录'),
-                        )
-                      : null,
                   icon: view.history.isEmpty
                       ? Icons.history_rounded
                       : Icons.search_off_rounded,

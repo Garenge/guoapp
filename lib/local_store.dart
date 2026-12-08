@@ -479,6 +479,16 @@ class LocalStore extends ChangeNotifier {
       .toList()
       .reversed
       .toList();
+  List<WatchEntry> get currentSourceHistory {
+    final current = source;
+    return history.where((entry) => entry.drama.source == current).toList();
+  }
+
+  List<Drama> get currentSourceFavorites {
+    final current = source;
+    return favorites.where((drama) => drama.source == current).toList();
+  }
+
   WatchEntry? watched(String id) {
     final entry = _history[id];
     return entry != null && allowsSource(entry.drama.source) ? entry : null;
