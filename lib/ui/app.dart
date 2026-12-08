@@ -13,6 +13,7 @@ import '../background_downloads.dart';
 import '../content_translation.dart';
 import '../core_bridge.dart';
 import '../local_store.dart';
+import '../models.dart';
 import '../theme_color.dart';
 import '../webdav_sync.dart';
 import 'app_scope.dart';
@@ -58,6 +59,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   var _phone = false;
   (Color, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
+  String? _coverSource;
   late (ThemeData, ThemeData) _themes;
   WebDavSyncController? _webDavSync;
   String? _syncedLanguage;
@@ -81,6 +83,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   void didUpdateWidget(DuanjuApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.store != widget.store) {
+      _coverSource = null;
       _webDavSync?.dispose();
       _webDavSync = widget.store == null
           ? null
@@ -312,6 +315,18 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     );
   }
 
+  void _syncCoverBlur(LocalStore store) {
+    _coverBlur ??= store.blurCoversButton
+        ? CoverBlur.values.byName(store.blurCoversLaunch)
+        : CoverBlur.off;
+    final source = store.source;
+    if (source == _coverSource) return;
+    _coverSource = source;
+    if (store.blurCoversButton && SourceSite.isAdult(source)) {
+      _coverBlur = CoverBlur.all;
+    }
+  }
+
   Widget _application(LocalStore? store) {
     final language = store?.language ?? 'zh';
     if (applyLanguage(language)) {
@@ -349,9 +364,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     }
     _television = television;
     if (store != null) {
-      _coverBlur ??= store.blurCoversButton
-          ? CoverBlur.values.byName(store.blurCoversLaunch)
-          : CoverBlur.off;
+      _syncCoverBlur(store);
     }
     final coverBlur = _coverBlur ?? CoverBlur.off;
     final systemColor = (store?.followSystemColor ?? true)
@@ -412,10 +425,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                 mode: coverBlur,
                 enabled: !television && (store?.blurCoversButton ?? false),
                 everywhere: store?.blurAllCovers ?? false,
-                onToggle: () => setState(
-                  () => _coverBlur = coverBlur == CoverBlur.off
-                      ? CoverBlur.all
-                      : CoverBlur.off,
+                onChanged: (blurred) => setState(
+                  () => _coverBlur = blurred ? CoverBlur.all : CoverBlur.off,
                 ),
                 child: Builder(
                   builder: (context) {

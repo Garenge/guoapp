@@ -154,6 +154,15 @@ class ExplorePageState extends State<ExplorePage> {
     openSearch(context, widget.store, source, query: query);
   }
 
+  Widget _coverButton(CoverBlurScope blur, SourceSite source) {
+    final blurred = blur.blursSource(source.id, explore: true);
+    return BarButton(
+      icon: blurred ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+      tooltip: blurred ? tr('显示封面') : tr('模糊封面'),
+      onPressed: () => blur.onChanged(!blurred),
+    );
+  }
+
   void _resetScroll(ExploreFeed explore, {required bool deferred}) {
     final source = '${explore.source?.id}|';
     final shown = '$source${explore.tab.id}';
@@ -253,15 +262,7 @@ class ExplorePageState extends State<ExplorePage> {
                     leading: [
                       if (widget.store.blurCoversButton)
                         if (CoverBlurScope.of(context) case final blur?)
-                          BarButton(
-                            icon: blur.mode != CoverBlur.off
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_rounded,
-                            tooltip: blur.mode != CoverBlur.off
-                                ? tr('显示封面')
-                                : tr('模糊封面'),
-                            onPressed: blur.onToggle,
-                          ),
+                          _coverButton(blur, source),
                     ],
                     actions: [
                       if (desktop)
