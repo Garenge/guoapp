@@ -45,6 +45,7 @@ type nativeStreamSession struct {
 	cancel       context.CancelFunc
 	lastUsed     time.Time
 	diagnosticID string
+	cacheLogged  map[string]bool
 	cencKey      []byte
 	cencAuto     bool
 	cencMu       sync.Mutex
@@ -107,6 +108,12 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request) (*http.Re
 	client := *stream.downloader.client
 	client.Timeout = 0
 	info, _ := request.Context().Value(nativeStreamDiagnosticKey{}).(nativeStreamDiagnostic)
+	started := time.Now()
+	initialAddress := request.URL.String()
+	waiting := time.AfterFunc(10*time.Second, func() {
+		stream.nativeLog(info, "upstream_waiting", initialAddress, "app_stream.go nativeRequest phase=headers elapsed_ms=10000", 0, "")
+	})
+	defer waiting.Stop()
 	response, err := stream.downloader.doMediaRequestWithClient(request, &client)
 	if err != nil {
 		stream.nativeLogError(info, "upstream_error", request.URL.String(), err, "")
@@ -119,7 +126,10 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request) (*http.Re
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		stream.nativeLog(info, "upstream_status", address, "", response.StatusCode, response.Header.Get("Content-Type"))
 	}
-	response.Body = &nativeDiagnosticBody{ReadCloser: response.Body, stream: stream, info: info, address: address}
+	if time.Since(started) >= 3*time.Second {
+		stream.nativeLog(info, "upstream_headers", address, fmt.Sprintf("app_stream.go nativeRequest elapsed_ms=%d", time.Since(started).Milliseconds()), response.StatusCode, response.Header.Get("Content-Type"))
+	}
+	response.Body = stream.nativeObserveBody(response.Body, info, address)
 	return response, nil
 }
 
@@ -389,6 +399,9 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	asset, found := session.assets[parts[1]]
 	session.mu.Unlock()
 	info := nativeStreamDiagnostic{session: session.diagnosticID, asset: asset.kind}
+	if len(asset.data) > 0 {
+		stream.nativeLogCache(session, info, asset)
+	}
 	if !found {
 		stream.nativeLog(info, "asset_missing", "", "", 0, "")
 		http.NotFound(writer, request)

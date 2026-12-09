@@ -107,6 +107,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		return nativePlan{}, err
 	}
 	plan.URL, choice.streamSession = stream.nativeOpen(choice.source, media)
+	stream.nativeLog(nativeStreamDiagnostic{session: nativeStreamID(choice.streamSession)}, "plan_ready", "", "app_playback_routes.go nativeOpenPlayback playback_session="+plan.Session, 0, "")
 	if len(media.CENCKey) > 0 {
 		plan.DecryptedURL = plan.URL + "?decrypt=1"
 	}

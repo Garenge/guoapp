@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'app_language.dart';
 import 'core_bridge.dart';
 import 'models.dart';
+import 'diary_service.dart';
 
 class PlaybackPreloader extends ChangeNotifier {
   PlaybackPreloader(this.repository, {DateTime Function()? now})
@@ -67,6 +68,11 @@ class PlaybackPreloader extends ChangeNotifier {
     _delay = Timer(const Duration(milliseconds: 600), () async {
       _delay = null;
       loading = true;
+      final clock = Stopwatch()..start();
+      DiaryService.add(
+        '[Play] playback_preloader.dart prepare begin '
+        'generation=$ticket episode=${episode.number} quality=$quality',
+      );
       notifyListeners();
       try {
         final plan = await repository.preload(
@@ -94,9 +100,20 @@ class PlaybackPreloader extends ChangeNotifier {
           throw AppFailure(tr('下一集播放凭证即将过期'));
         }
         _ready = plan;
+        DiaryService.add(
+          '[Play] playback_preloader.dart prepare ready generation=$ticket '
+          'episode=${episode.number} session=${plan.session} '
+          'bytes=${plan.prefetchedBytes} local=${plan.local} '
+          'elapsed_ms=${clock.elapsedMilliseconds}',
+        );
         _expires = expires;
         error = '';
       } catch (failure) {
+        DiaryService.add(
+          '[Play] playback_preloader.dart prepare failed generation=$ticket '
+          'episode=${episode.number} type=${failure.runtimeType} '
+          'elapsed_ms=${clock.elapsedMilliseconds} canceled=${ticket != _generation}',
+        );
         if (_closed || ticket != _generation) return;
         error = failure.toString();
         _retryAt = _now().add(const Duration(seconds: 30));

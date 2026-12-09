@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 type nativeStreamDiagnosticKey struct{}
@@ -97,15 +99,58 @@ func nativePlaylistKind(body string) string {
 
 type nativeDiagnosticBody struct {
 	io.ReadCloser
-	stream  *nativeStreamServer
-	info    nativeStreamDiagnostic
-	address string
+	stream   *nativeStreamServer
+	info     nativeStreamDiagnostic
+	address  string
+	started  time.Time
+	bytes    atomic.Int64
+	lastRead atomic.Int64
+	waiting  *time.Timer
 }
 
 func (body *nativeDiagnosticBody) Read(buffer []byte) (int, error) {
 	n, err := body.ReadCloser.Read(buffer)
+	body.bytes.Add(int64(n))
+	if n > 0 {
+		body.lastRead.Store(time.Since(body.started).Milliseconds())
+	}
 	if err != nil && err != io.EOF {
 		body.stream.nativeLogError(body.info, "upstream_read_error", body.address, err, "")
 	}
 	return n, err
+}
+
+func (stream *nativeStreamServer) nativeObserveBody(reader io.ReadCloser, info nativeStreamDiagnostic, address string) *nativeDiagnosticBody {
+	body := &nativeDiagnosticBody{ReadCloser: reader, stream: stream, info: info, address: address, started: time.Now()}
+	body.waiting = time.AfterFunc(10*time.Second, func() {
+		elapsed := time.Since(body.started).Milliseconds()
+		stream.nativeLog(info, "upstream_body_waiting", address, fmt.Sprintf("app_stream_diagnostics.go nativeObserveBody elapsed_ms=%d bytes=%d idle_ms=%d", elapsed, body.bytes.Load(), elapsed-body.lastRead.Load()), 0, "")
+	})
+	return body
+}
+
+func (body *nativeDiagnosticBody) Close() error {
+	if body.waiting != nil {
+		body.waiting.Stop()
+	}
+	err := body.ReadCloser.Close()
+	if time.Since(body.started) >= 3*time.Second {
+		body.stream.nativeLog(body.info, "upstream_body_closed", body.address, fmt.Sprintf("app_stream_diagnostics.go Close elapsed_ms=%d bytes=%d error=%s", time.Since(body.started).Milliseconds(), body.bytes.Load(), nativeStreamError(err)), 0, "")
+	}
+	return err
+}
+
+func (stream *nativeStreamServer) nativeLogCache(session *nativeStreamSession, info nativeStreamDiagnostic, asset nativeStreamAsset) {
+	session.mu.Lock()
+	if session.cacheLogged == nil {
+		session.cacheLogged = make(map[string]bool)
+	}
+	seen := session.cacheLogged[asset.address] || len(session.cacheLogged) >= 8
+	if !seen {
+		session.cacheLogged[asset.address] = true
+	}
+	session.mu.Unlock()
+	if !seen {
+		stream.nativeLog(info, "cache_hit", asset.address, fmt.Sprintf("app_stream_diagnostics.go nativeLogCache bytes=%d total=%d prefix=%t", len(asset.data), asset.total, asset.total > int64(len(asset.data))), 0, asset.contentType)
+	}
 }

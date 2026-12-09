@@ -222,11 +222,13 @@ func (stream *nativeStreamServer) nativeServePrefix(ctx context.Context, writer 
 		defer response.Body.Close()
 		a, b, total, valid := nativeContentRange(response.Header.Get("Content-Range"))
 		if response.StatusCode != http.StatusPartialContent || !valid || a != int64(len(asset.data)) || b != end || total != asset.total {
+			stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: asset.kind}, "cache_prefix_rejected", asset.address, "app_preload.go nativeServePrefix reason=content_range", response.StatusCode, "")
 			session.invalidate(asset.address)
 			return false
 		}
 		if validator == asset.etag && response.Header.Get("ETag") != validator ||
 			validator == asset.modified && response.Header.Get("Last-Modified") != validator {
+			stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: asset.kind}, "cache_prefix_rejected", asset.address, "app_preload.go nativeServePrefix reason=validator", response.StatusCode, "")
 			session.invalidate(asset.address)
 			return false
 		}
