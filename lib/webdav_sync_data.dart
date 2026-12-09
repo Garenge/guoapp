@@ -3,24 +3,20 @@ import 'dart:math';
 
 import 'app_build.dart';
 import 'app_language.dart';
-import 'catalog_sort.dart';
 import 'follow_state.dart';
 import 'models.dart';
+import 'search_history.dart';
+
+export 'search_history.dart'
+    show webDavMaxRecentSearches, webDavMaxSearchRunes, recentSearchKey;
 
 const webDavMaxSyncBytes = 8 * 1024 * 1024;
 const webDavMaxHistory = 300;
 const webDavMaxFavorites = 20000;
-const webDavMaxRecentSearches = 100;
-const webDavMaxSearchRunes = 80;
 const _maxTombstones = 2000;
 const _tombstoneMaxAgeMs = 90 * 24 * 60 * 60 * 1000;
 const _syncSchema = 1;
 const _syncApp = 'zhenguojian';
-
-String recentSearchKey(String query) {
-  final normalized = normalizedSearchText(query);
-  return normalized.isNotEmpty ? normalized : query.trim();
-}
 
 class WebDavConfig {
   const WebDavConfig({
@@ -183,6 +179,7 @@ class SyncMeta {
     this.searchUpdatedAt = const {},
     this.searchDeletedAt = const {},
     this.searchClearedAt = 0,
+    this.searchClearedAtBySource = const {},
   });
 
   final Map<String, int> favoriteUpdatedAt;
@@ -192,6 +189,7 @@ class SyncMeta {
   final Map<String, int> searchUpdatedAt;
   final Map<String, int> searchDeletedAt;
   final int searchClearedAt;
+  final Map<String, int> searchClearedAtBySource;
 
   bool get isEmpty =>
       favoriteUpdatedAt.isEmpty &&
@@ -200,7 +198,8 @@ class SyncMeta {
       historyClearedAt == 0 &&
       searchUpdatedAt.isEmpty &&
       searchDeletedAt.isEmpty &&
-      searchClearedAt == 0;
+      searchClearedAt == 0 &&
+      searchClearedAtBySource.isEmpty;
 
   SyncMeta copyWith({
     Map<String, int>? favoriteUpdatedAt,
@@ -210,6 +209,7 @@ class SyncMeta {
     Map<String, int>? searchUpdatedAt,
     Map<String, int>? searchDeletedAt,
     int? searchClearedAt,
+    Map<String, int>? searchClearedAtBySource,
   }) => SyncMeta(
     favoriteUpdatedAt: favoriteUpdatedAt ?? this.favoriteUpdatedAt,
     favoriteDeletedAt: favoriteDeletedAt ?? this.favoriteDeletedAt,
@@ -218,6 +218,8 @@ class SyncMeta {
     searchUpdatedAt: searchUpdatedAt ?? this.searchUpdatedAt,
     searchDeletedAt: searchDeletedAt ?? this.searchDeletedAt,
     searchClearedAt: searchClearedAt ?? this.searchClearedAt,
+    searchClearedAtBySource:
+        searchClearedAtBySource ?? this.searchClearedAtBySource,
   );
 
   SyncMeta prune({
@@ -248,11 +250,9 @@ class SyncMeta {
       ),
       historyClearedAt: max(0, historyClearedAt),
       searchUpdatedAt: keptSearchUpdated,
-      searchDeletedAt: _trimTombstones(
-        searchDeletedAt,
-        max(cutoff, searchClearedAt),
-      ),
+      searchDeletedAt: _trimTombstones(searchDeletedAt, cutoff),
       searchClearedAt: max(0, searchClearedAt),
+      searchClearedAtBySource: Map.of(searchClearedAtBySource),
     );
   }
 
@@ -277,6 +277,7 @@ class SyncMeta {
     'searchUpdatedAt': _sortedIntMap(searchUpdatedAt),
     'searchDeletedAt': _sortedIntMap(searchDeletedAt),
     'searchClearedAt': searchClearedAt,
+    'searchClearedAtBySource': _sortedIntMap(searchClearedAtBySource),
   };
 
   factory SyncMeta.fromJson(Object? raw) {
@@ -287,9 +288,16 @@ class SyncMeta {
       favoriteDeletedAt: _parseIntMap(raw['favoriteDeletedAt'], 10000),
       historyDeletedAt: _parseIntMap(raw['historyDeletedAt'], 10000),
       historyClearedAt: _parseTimestamp(raw['historyClearedAt']),
-      searchUpdatedAt: _parseIntMap(raw['searchUpdatedAt'], 1000),
+      searchUpdatedAt: _parseIntMap(
+        raw['searchUpdatedAt'],
+        maxSearchSources * webDavMaxRecentSearches,
+      ),
       searchDeletedAt: _parseIntMap(raw['searchDeletedAt'], 10000),
       searchClearedAt: _parseTimestamp(raw['searchClearedAt']),
+      searchClearedAtBySource: _parseIntMap(
+        raw['searchClearedAtBySource'],
+        maxSearchSources,
+      ),
     );
   }
 }
@@ -330,6 +338,7 @@ class SyncSnapshot {
     required this.favorites,
     required this.followStates,
     this.recentSearches = const [],
+    this.recentSearchesBySource = const {},
     this.meta = const SyncMeta(),
     this.updatedAt,
   });
@@ -338,14 +347,12 @@ class SyncSnapshot {
   final List<Drama> favorites;
   final Map<String, FollowState> followStates;
   final List<String> recentSearches;
+  final Map<String, List<String>> recentSearchesBySource;
   final SyncMeta meta;
   final DateTime? updatedAt;
 
-  static SyncSnapshot empty() => const SyncSnapshot(
-    history: [],
-    favorites: [],
-    followStates: {},
-  );
+  static SyncSnapshot empty() =>
+      const SyncSnapshot(history: [], favorites: [], followStates: {});
 
   String encode() {
     final favoriteIds = {for (final drama in favorites) drama.id};
@@ -363,6 +370,7 @@ class SyncSnapshot {
         for (final key in sortedStateKeys) key: followStates[key]!.toJson(),
       },
       'recentSearches': recentSearches,
+      'recentSearchesBySource': recentSearchesBySource,
       'meta': meta.toJson(),
     });
     if (utf8.encode(content).length > webDavMaxSyncBytes) {
@@ -412,22 +420,10 @@ class SyncSnapshot {
         );
       }
     }
-    final rawSearches = data['recentSearches'];
-    final recentSearches = <String>[];
-    if (rawSearches != null) {
-      if (rawSearches is! List ||
-          rawSearches.length > webDavMaxRecentSearches) {
-        throw FormatException(tr('云端搜索记录无效'));
-      }
-      for (final row in rawSearches) {
-        if (row is! String) throw FormatException(tr('云端搜索记录无效'));
-        final query = row.trim();
-        if (query.isEmpty || query.runes.length > webDavMaxSearchRunes) {
-          throw FormatException(tr('云端搜索记录无效'));
-        }
-        recentSearches.add(query);
-      }
-    }
+    final recentSearches = decodeRecentSearches(data['recentSearches']);
+    final recentSearchesBySource = decodeSearchesBySource(
+      data['recentSearchesBySource'],
+    );
     final meta = SyncMeta.fromJson(data['meta']);
     final updatedAt = data['updatedAt'] is String
         ? DateTime.tryParse(data['updatedAt'] as String)
@@ -437,6 +433,7 @@ class SyncSnapshot {
       favorites: favorites,
       followStates: followStates,
       recentSearches: recentSearches,
+      recentSearchesBySource: recentSearchesBySource,
       meta: meta,
       updatedAt: updatedAt,
     );
@@ -579,47 +576,32 @@ SyncMergeResult mergeSyncSnapshots(
     local.meta.searchClearedAt,
     remote.meta.searchClearedAt,
   );
+  final searchClearedAtBySource = _maxMap(
+    local.meta.searchClearedAtBySource,
+    remote.meta.searchClearedAtBySource,
+  );
   final searchDeletedAt = _maxMap(
     local.meta.searchDeletedAt,
     remote.meta.searchDeletedAt,
   );
-  final localSearches = <String, ({String query, int updatedAt})>{};
-  for (var i = 0; i < local.recentSearches.length; i++) {
-    final query = local.recentSearches[i].trim();
-    if (query.isEmpty || query.runes.length > webDavMaxSearchRunes) continue;
-    final key = recentSearchKey(query);
-    localSearches.putIfAbsent(
-      key,
-      () => (
-        query: query,
-        updatedAt:
-            local.meta.searchUpdatedAt[key] ??
-            (local.recentSearches.length - i),
-      ),
-    );
-  }
-  final remoteSearches = <String, ({String query, int updatedAt})>{};
-  for (var i = 0; i < remote.recentSearches.length; i++) {
-    final query = remote.recentSearches[i].trim();
-    if (query.isEmpty || query.runes.length > webDavMaxSearchRunes) continue;
-    final key = recentSearchKey(query);
-    remoteSearches.putIfAbsent(
-      key,
-      () => (
-        query: query,
-        updatedAt:
-            remote.meta.searchUpdatedAt[key] ??
-            (remote.recentSearches.length - i),
-      ),
-    );
-  }
+  final localSearches = indexedSearches(
+    local.recentSearches,
+    local.recentSearchesBySource,
+    local.meta.searchUpdatedAt,
+  );
+  final remoteSearches = indexedSearches(
+    remote.recentSearches,
+    remote.recentSearchesBySource,
+    remote.meta.searchUpdatedAt,
+  );
   final searchKeys = {...localSearches.keys, ...remoteSearches.keys};
-  final mergedSearchEntries = <({String key, String query, int updatedAt})>[];
+  final mergedSearchEntries =
+      <({String key, String source, String query, int updatedAt})>[];
   final mergedSearchUpdated = <String, int>{};
   for (final key in searchKeys) {
     final l = localSearches[key];
     final r = remoteSearches[key];
-    final ({String query, int updatedAt}) picked;
+    final ({String source, String query, int updatedAt}) picked;
     if (l != null && r != null) {
       if (l.updatedAt != r.updatedAt) {
         picked = l.updatedAt > r.updatedAt ? l : r;
@@ -629,11 +611,17 @@ SyncMergeResult mergeSyncSnapshots(
     } else {
       picked = (l ?? r)!;
     }
-    final cutoff = max(searchClearedAt, searchDeletedAt[key] ?? 0);
+    final cutoff = max(
+      picked.source == hongguoSourceId
+          ? searchClearedAt
+          : searchClearedAtBySource[picked.source] ?? 0,
+      searchDeletedAt[key] ?? 0,
+    );
     if (picked.updatedAt <= cutoff) continue;
     searchDeletedAt.remove(key);
     mergedSearchEntries.add((
       key: key,
+      source: picked.source,
       query: picked.query,
       updatedAt: picked.updatedAt,
     ));
@@ -643,41 +631,50 @@ SyncMergeResult mergeSyncSnapshots(
     final cmp = b.updatedAt.compareTo(a.updatedAt);
     return cmp != 0 ? cmp : a.query.compareTo(b.query);
   });
-  if (mergedSearchEntries.length > webDavMaxRecentSearches) {
-    for (final dropped in mergedSearchEntries.sublist(
-      webDavMaxRecentSearches,
-    )) {
-      mergedSearchUpdated.remove(dropped.key);
-    }
-    mergedSearchEntries.removeRange(
-      webDavMaxRecentSearches,
-      mergedSearchEntries.length,
+  final searchCounts = <String, int>{};
+  mergedSearchEntries.removeWhere((item) {
+    final count = searchCounts.update(
+      item.source,
+      (value) => value + 1,
+      ifAbsent: () => 1,
     );
-  }
+    if (count <= webDavMaxRecentSearches) return false;
+    mergedSearchUpdated.remove(item.key);
+    return true;
+  });
   final mergedRecentSearches = [
-    for (final item in mergedSearchEntries) item.query,
+    for (final item in mergedSearchEntries)
+      if (item.source == hongguoSourceId) item.query,
   ];
+  final mergedSearchesBySource = <String, List<String>>{};
+  for (final item in mergedSearchEntries) {
+    if (item.source == hongguoSourceId) continue;
+    mergedSearchesBySource.putIfAbsent(item.source, () => []).add(item.query);
+  }
   final mergedSearchKeys = {for (final item in mergedSearchEntries) item.key};
 
-  final mergedMeta = SyncMeta(
-    favoriteUpdatedAt: mergedFavUpdated,
-    favoriteDeletedAt: mergedFavDeleted,
-    historyDeletedAt: historyDeletedAt,
-    historyClearedAt: clearedAt,
-    searchUpdatedAt: mergedSearchUpdated,
-    searchDeletedAt: searchDeletedAt,
-    searchClearedAt: searchClearedAt,
-  ).prune(
-    now: timestamp,
-    activeFavoriteIds: mergedFavoriteIds,
-    activeSearchKeys: mergedSearchKeys,
-  );
+  final mergedMeta =
+      SyncMeta(
+        favoriteUpdatedAt: mergedFavUpdated,
+        favoriteDeletedAt: mergedFavDeleted,
+        historyDeletedAt: historyDeletedAt,
+        historyClearedAt: clearedAt,
+        searchUpdatedAt: mergedSearchUpdated,
+        searchDeletedAt: searchDeletedAt,
+        searchClearedAt: searchClearedAt,
+        searchClearedAtBySource: searchClearedAtBySource,
+      ).prune(
+        now: timestamp,
+        activeFavoriteIds: mergedFavoriteIds,
+        activeSearchKeys: mergedSearchKeys,
+      );
 
   final merged = SyncSnapshot(
     history: mergedHistoryList,
     favorites: mergedFavorites,
     followStates: mergedStates,
     recentSearches: mergedRecentSearches,
+    recentSearchesBySource: mergedSearchesBySource,
     meta: mergedMeta,
     updatedAt: timestamp,
   );
@@ -805,6 +802,11 @@ String _canonicalPayload(SyncSnapshot snapshot) {
       for (final key in stateKeys) key: snapshot.followStates[key]!.toJson(),
     },
     'recentSearches': snapshot.recentSearches,
+    'recentSearchesBySource': {
+      for (final source
+          in (snapshot.recentSearchesBySource.keys.toList()..sort()))
+        source: snapshot.recentSearchesBySource[source],
+    },
     'meta': snapshot.meta.toJson(),
   });
 }

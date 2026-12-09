@@ -249,9 +249,9 @@ class ExplorePageState extends State<ExplorePage> {
                   child: SourceBar(
                     source: source.name,
                     searchController: _search,
-                    recentSearches: widget.store.recentSearches,
+                    recentSearches: widget.store.recentSearchesFor(source.id),
                     onForgetSearch: (query) => widget.store
-                        .forgetSearch(query)
+                        .forgetSearch(query, sourceId: source.id)
                         .catchError((Object _) {}),
                     onSwitchSource: (anchor) =>
                         pickSource(anchor, widget.store),

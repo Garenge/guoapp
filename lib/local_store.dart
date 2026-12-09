@@ -13,6 +13,7 @@ import 'local_profiles.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
 import 'playback_preferences.dart';
+import 'search_history.dart';
 import 'theme_color.dart';
 import 'webdav_sync_data.dart';
 
@@ -596,12 +597,27 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
-  List<String> get recentSearches {
+  List<String> get recentSearches => recentSearchesFor(source);
+
+  Map<String, List<String>> get _searchesBySource =>
+      decodeSearchesBySource(_userSettings['recentSearchesBySource']);
+
+  List<String> recentSearchesFor(String source) {
     if (locked) return const [];
-    return _list(
-      _userSettings['recentSearches'],
-    ).whereType<String>().take(webDavMaxRecentSearches).toList();
+    return source == hongguoSourceId
+        ? _list(
+            _userSettings['recentSearches'],
+          ).whereType<String>().take(webDavMaxRecentSearches).toList()
+        : List.of(_searchesBySource[source] ?? const []);
   }
+
+  Map<String, Object?> _searchSettings(String source, List<String> entries) => {
+    ..._userSettings,
+    if (source == hongguoSourceId)
+      'recentSearches': entries
+    else
+      'recentSearchesBySource': {..._searchesBySource, source: entries},
+  };
 
   Future<void> _saveSettings(Map<String, Object?> settings) async {
     await _write(_settingsFile, settings);
@@ -624,7 +640,19 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
-  Future<void> rememberSearch(String text) {
+  int get _nextSearchTimestamp {
+    final latest = [
+      _syncMeta.searchClearedAt,
+      ..._syncMeta.searchClearedAtBySource.values,
+      ..._syncMeta.searchUpdatedAt.values,
+      ..._syncMeta.searchDeletedAt.values,
+    ].fold(0, (previous, value) => value > previous ? value : previous);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return now > latest ? now : latest + 1;
+  }
+
+  Future<void> rememberSearch(String text, {String? sourceId}) {
+    final searchSource = sourceId ?? source;
     final query = text.trim();
     if (query.isEmpty || query.runes.length > webDavMaxSearchRunes) {
       return Future.value();
@@ -632,20 +660,17 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (locked || epoch != _epoch) return;
-      final key = recentSearchKey(query);
+      final key = recentSearchKey(query, source: searchSource);
       final entries = [
         query,
-        ...recentSearches.where((entry) => recentSearchKey(entry) != key),
+        ...recentSearchesFor(
+          searchSource,
+        ).where((entry) => recentSearchKey(entry, source: searchSource) != key),
       ].take(webDavMaxRecentSearches).toList();
-      final settings = {..._userSettings, 'recentSearches': entries};
+      final settings = _searchSettings(searchSource, entries);
       await _write(_userFile(_current, 'settings'), settings);
       _userSettings = settings;
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final maxUpdated = _syncMeta.searchUpdatedAt.values.fold(
-        _syncMeta.searchClearedAt,
-        (prev, value) => value > prev ? value : prev,
-      );
-      final updatedAt = nowMs > maxUpdated ? nowMs : maxUpdated + 1;
+      final updatedAt = _nextSearchTimestamp;
       final searchUpdated = Map<String, int>.of(_syncMeta.searchUpdatedAt);
       final searchDeleted = Map<String, int>.of(_syncMeta.searchDeletedAt);
       searchUpdated[key] = updatedAt;
@@ -661,24 +686,34 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
-  Future<void> clearRecentSearches() {
+  Future<void> clearRecentSearches({String? sourceId}) {
+    final searchSource = sourceId ?? source;
     final epoch = _epoch;
     return _queue(() async {
       if (locked || epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      final settings = {..._userSettings, 'recentSearches': const <String>[]};
+      final current = recentSearchesFor(searchSource);
+      final settings = _searchSettings(searchSource, const []);
       await _write(_userFile(_current, 'settings'), settings);
       _userSettings = settings;
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final maxExisting = _syncMeta.searchUpdatedAt.values.fold(
-        _syncMeta.searchClearedAt,
-        (prev, value) => value > prev ? value : prev,
-      );
-      final clearedAt = nowMs > maxExisting ? nowMs : maxExisting + 1;
+      final clearedAt = _nextSearchTimestamp;
+      final updated = Map<String, int>.of(_syncMeta.searchUpdatedAt);
+      final deleted = Map<String, int>.of(_syncMeta.searchDeletedAt);
+      for (final query in current) {
+        final key = recentSearchKey(query, source: searchSource);
+        updated.remove(key);
+        deleted[key] = clearedAt;
+      }
       await _saveSyncMeta(
         _syncMeta.copyWith(
-          searchUpdatedAt: const {},
-          searchDeletedAt: const {},
-          searchClearedAt: clearedAt,
+          searchUpdatedAt: updated,
+          searchDeletedAt: deleted,
+          searchClearedAtBySource: {
+            ..._syncMeta.searchClearedAtBySource,
+            if (searchSource != hongguoSourceId) searchSource: clearedAt,
+          },
+          searchClearedAt: searchSource == hongguoSourceId
+              ? clearedAt
+              : _syncMeta.searchClearedAt,
         ),
       );
       _notify();
@@ -686,27 +721,28 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
-  Future<void> forgetSearch(String query) {
+  Future<void> forgetSearch(String query, {String? sourceId}) {
+    final searchSource = sourceId ?? source;
     final epoch = _epoch;
     return _queue(() async {
       if (locked || epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      final current = recentSearches;
+      final current = recentSearchesFor(searchSource);
       final entries = [
         for (final entry in current)
           if (entry != query) entry,
       ];
       if (entries.length == current.length) return;
-      final settings = {..._userSettings, 'recentSearches': entries};
+      final settings = _searchSettings(searchSource, entries);
       await _write(_userFile(_current, 'settings'), settings);
       _userSettings = settings;
       final trimmed = query.trim();
       if (trimmed.isNotEmpty) {
-        final key = recentSearchKey(trimmed);
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final key = recentSearchKey(trimmed, source: searchSource);
+        final deletedAt = _nextSearchTimestamp;
         final searchUpdated = Map<String, int>.of(_syncMeta.searchUpdatedAt);
         final searchDeleted = Map<String, int>.of(_syncMeta.searchDeletedAt);
-        final prevAt = searchUpdated.remove(key) ?? 0;
-        searchDeleted[key] = nowMs > prevAt ? nowMs : prevAt + 1;
+        searchUpdated.remove(key);
+        searchDeleted[key] = deletedAt;
         await _saveSyncMeta(
           _syncMeta.copyWith(
             searchUpdatedAt: searchUpdated,
@@ -828,8 +864,12 @@ class LocalStore extends ChangeNotifier {
   }
 
   Set<String> get _activeSearchKeys => {
-    for (final entry in recentSearches)
-      if (entry.trim().isNotEmpty) recentSearchKey(entry),
+    for (final entry in sourceSearches(
+      recentSearchesFor(hongguoSourceId),
+      _searchesBySource,
+    ))
+      if (entry.query.trim().isNotEmpty)
+        recentSearchKey(entry.query, source: entry.source),
   };
 
   Future<void> _saveSyncMeta(SyncMeta meta) async {
@@ -1235,7 +1275,8 @@ class LocalStore extends ChangeNotifier {
       history: history,
       favorites: _favorites.values.toList(),
       followStates: Map<String, FollowState>.of(_followStates),
-      recentSearches: recentSearches,
+      recentSearches: recentSearchesFor(hongguoSourceId),
+      recentSearchesBySource: _searchesBySource,
       meta: _syncMeta,
       updatedAt: DateTime.now(),
     );
@@ -1261,8 +1302,12 @@ class LocalStore extends ChangeNotifier {
           .take(webDavMaxRecentSearches)
           .toList();
       final activeSearchKeys = {
-        for (final entry in searches)
-          if (entry.trim().isNotEmpty) recentSearchKey(entry),
+        for (final entry in sourceSearches(
+          searches,
+          snapshot.recentSearchesBySource,
+        ))
+          if (entry.query.trim().isNotEmpty)
+            recentSearchKey(entry.query, source: entry.source),
       };
       final prunedMeta = snapshot.meta.prune(
         activeFavoriteIds: favorites.keys.toSet(),
@@ -1271,6 +1316,7 @@ class LocalStore extends ChangeNotifier {
       final nextUserSettings = {
         ..._userSettings,
         'recentSearches': searches,
+        'recentSearchesBySource': snapshot.recentSearchesBySource,
       };
       await _write(_userFile(_current, 'followStates'), {
         for (final entry in states.entries) entry.key: entry.value.toJson(),
@@ -1457,6 +1503,9 @@ class LocalStore extends ChangeNotifier {
         'playback': _map(settings['playback']),
         'downloadPreferences': _map(settings['downloadPreferences']),
         'recentSearches': _list(settings['recentSearches']),
+        'recentSearchesBySource': decodeSearchesBySource(
+          settings['recentSearchesBySource'],
+        ),
       };
     }
     final content = jsonEncode({
@@ -1586,6 +1635,7 @@ class LocalStore extends ChangeNotifier {
       DownloadPreferences.fromJson(
         Map<String, dynamic>.from(library['downloadPreferences'] as Map? ?? {}),
       );
+      decodeSearchesBySource(library['recentSearchesBySource']);
       final searches = library['recentSearches'] as List? ?? [];
       if (searches.length > webDavMaxRecentSearches ||
           searches.any(
@@ -1640,6 +1690,7 @@ class LocalStore extends ChangeNotifier {
           'playback': library['playback'] ?? {},
           'downloadPreferences': library['downloadPreferences'] ?? {},
           'recentSearches': library['recentSearches'] ?? [],
+          'recentSearchesBySource': library['recentSearchesBySource'] ?? {},
         },
       });
     }

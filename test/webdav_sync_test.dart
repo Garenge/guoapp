@@ -273,6 +273,7 @@ void main() {
     await storeA.toggleFavorite(d1);
     await storeA.rememberSearch('甜宠');
     await storeA.rememberSearch('悬疑');
+    await storeA.rememberSearch('甜宠', sourceId: 'huangguoai');
     await syncA.pushOverwrite();
 
     await storeB.toggleFavorite(d2);
@@ -280,6 +281,7 @@ void main() {
     await syncB.pullOverwrite();
     expect(storeB.favorites.map((d) => d.id).toList(), [d1.id]);
     expect(storeB.recentSearches, ['悬疑', '甜宠']);
+    expect(storeB.recentSearchesFor('huangguoai'), ['甜宠']);
 
     await storeB.forgetSearch('甜宠');
     await storeB.rememberSearch('重生');
@@ -288,11 +290,20 @@ void main() {
     final mergedA = await syncA.syncNow();
     expect(mergedA.downloaded, isTrue);
     expect(storeA.recentSearches, ['重生', '悬疑']);
+    expect(storeA.recentSearchesFor('huangguoai'), ['甜宠']);
 
     await storeA.clearRecentSearches();
     await syncA.syncNow();
     await syncB.syncNow();
     expect(storeB.recentSearches, isEmpty);
+    expect(storeB.recentSearchesFor('huangguoai'), ['甜宠']);
+
+    await storeB.clearRecentSearches(sourceId: 'huangguoai');
+    await storeB.rememberSearch('新记录', sourceId: 'hongguo');
+    await syncB.syncNow();
+    await syncA.syncNow();
+    expect(storeA.recentSearchesFor('huangguoai'), isEmpty);
+    expect(storeA.recentSearches, ['新记录']);
   });
 
   test('auto sync debounces edits and flushes dirty state on pause', () async {

@@ -71,7 +71,11 @@ class _SearchPageState extends State<SearchPage> {
 
   void _forget(String query) {
     unawaited(HapticFeedback.selectionClick());
-    unawaited(widget.store.forgetSearch(query).catchError((Object _) {}));
+    unawaited(
+      widget.store
+          .forgetSearch(query, sourceId: widget.source.id)
+          .catchError((Object _) {}),
+    );
   }
 
   void _submit(String text) {
@@ -81,7 +85,11 @@ class _SearchPageState extends State<SearchPage> {
     _focus.unfocus();
     _debounce?.cancel();
     _suggestion++;
-    unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
+    unawaited(
+      widget.store
+          .rememberSearch(query, sourceId: widget.source.id)
+          .catchError((Object _) {}),
+    );
     _results?.dispose();
     final results = _results = DramaFeed(
       load: (page, _) => _catalog.search(query, page: page),
@@ -264,7 +272,7 @@ class _SearchPageState extends State<SearchPage> {
   Widget _recent(BuildContext context) => ListenableBuilder(
     listenable: widget.store,
     builder: (context, _) {
-      final recent = widget.store.recentSearches;
+      final recent = widget.store.recentSearchesFor(widget.source.id);
       return FadeSwitcher(child: _recentContent(context, recent));
     },
   );
@@ -298,9 +306,9 @@ class _SearchPageState extends State<SearchPage> {
             FocusRing(
               radius: 999,
               child: TextButton(
-                onPressed: () => widget.store.clearRecentSearches().catchError(
-                  (Object _) {},
-                ),
+                onPressed: () => widget.store
+                    .clearRecentSearches(sourceId: widget.source.id)
+                    .catchError((Object _) {}),
                 child: Text(tr('清空')),
               ),
             ),
